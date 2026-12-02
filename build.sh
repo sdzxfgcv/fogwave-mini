@@ -37,8 +37,8 @@ keytool -genkeypair -keystore build/key.jks -storepass 123456 -keypass 123456 \
   -dname "CN=Fogwave Mini, OU=Mini, O=Mini, L=NA, ST=NA, C=CN" -noprompt >/dev/null 2>&1
 apksigner sign --ks build/key.jks --ks-pass pass:123456 --key-pass pass:123456 \
   --min-sdk-version 21 --v1-signing-enabled true --v2-signing-enabled true \
-  --out output/FogwaveMini-v1.apk build/aligned.apk
-apksigner verify --print-certs output/FogwaveMini-v1.apk
+  --out output/FogwaveMini-v2.apk build/aligned.apk
+apksigner verify --print-certs output/FogwaveMini-v2.apk
 
 echo "==> result"
 ls -l output/

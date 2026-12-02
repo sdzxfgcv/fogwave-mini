@@ -82,7 +82,7 @@ public class RadioService extends Service {
         saveState();
         showNotification("连接中：" + s.name);
         try {
-            proxy = new StreamProxy(s.url, cacheFile(s));
+            proxy = new StreamProxy(s, cacheFile(s));
         } catch (IOException e) {
             toast("无法启动缓存代理：" + e.getMessage());
             return;

@@ -35,11 +35,11 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: mini-v1
-          name: Fogwave Mini v1
+          tag_name: mini-v2
+          name: Fogwave Mini v2
           body: |
-            电台 APK：从 kalarina-bit/Fogwave 提取 14 个直播流 API。
-            边听边自动缓存，缓存文件可离线播放。单台缓存上限 100MB。
+            修复直播播放：多直链自动回退 + Radio Browser 动态解析 + 修复代理连接/MIME。
+            缓存播放移入独立的「历史播放」页面。
           files: output/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

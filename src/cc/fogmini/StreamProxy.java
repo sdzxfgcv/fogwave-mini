@@ -19,26 +19,31 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
+import org.json.JSONObject;
+
 /**
  * 本地代理：MediaPlayer 从 127.0.0.1 拉取音频，代理同时把音频字节写入缓存文件。
- * - 普通流：去掉 ICY metadata 后透传，边听边写盘
- * - HLS(m3u8)：顺序下载 TS 分片拼接，刷新播放列表继续缓存
- * 缓存文件是连续音频数据，可直接用 MediaPlayer 离线播放。
+ * - 多个直链逐个回退，最后用 Radio Browser API 按 stationuuid 动态解析
+ * - 普通流剥离 ICY metadata；HLS 拉取分片（含 EXT-X-MAP 初始化段）拼接
+ * - 支持播放器探活用的 HEAD 请求和断开后重连
  */
 final class StreamProxy extends Thread {
-    static final long MAX_CACHE_PER_STATION = 100L * 1024 * 1024; // 单台最多 100MB
+    static final long MAX_CACHE_PER_STATION = 100L * 1024 * 1024;
 
-    private final String url;
+    private final Stations.Station station;
     private final File cache;
     private final ServerSocket server;
     final int port;
     private volatile HttpURLConnection currentConn;
     private volatile boolean running = true;
+    private volatile String activeUrl;
+    private long sentBytes;
 
-    StreamProxy(String url, File cache) throws IOException {
-        this.url = url;
+    StreamProxy(Stations.Station station, File cache) throws IOException {
+        this.station = station;
         this.cache = cache;
-        this.server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        this.activeUrl = station.urls[0];
+        this.server = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
         this.port = server.getLocalPort();
         File parent = cache.getParentFile();
         if (parent != null && !parent.exists()) parent.mkdirs();
@@ -55,50 +60,110 @@ final class StreamProxy extends Thread {
     }
 
     @Override public void run() {
-        Socket client = null;
-        try {
-            client = server.accept();
-            InputStream in = client.getInputStream();
-            byte[] tmp = new byte[1024];
-            StringBuilder req = new StringBuilder();
-            int count = 0;
-            while (count < 8192) {
-                int n = in.read(tmp);
-                if (n < 0) break;
-                req.append(new String(tmp, 0, n, "ISO-8859-1"));
-                count += n;
-                if (req.indexOf("\r\n\r\n") >= 0) break;
+        while (running) {
+            Socket client = null;
+            try {
+                client = server.accept();
+                client.setSoTimeout(15000);
+                String requestLine = readRequest(client.getInputStream());
+                boolean head = requestLine != null && requestLine.toUpperCase(Locale.US).startsWith("HEAD");
+                OutputStream out = client.getOutputStream();
+                String ct = "application/octet-stream";
+                out.write(("HTTP/1.0 200 OK\r\nContent-Type: " + ct + "\r\n"
+                        + "Cache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));
+                out.flush();
+                if (!head) pump(out);
+            } catch (Throwable ignored) {
+                // 播放器断开属正常情况，继续接受下一次连接
+            } finally {
+                closeQuietly(client);
             }
-            OutputStream out = client.getOutputStream();
-            out.write(("HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\n"
-                    + "Cache-Control: no-store\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));
-            out.flush();
-            pump(out);
-        } catch (Throwable ignored) {
-            // 播放器断开连接时会到这里，属于正常情况
-        } finally {
-            closeQuietly(client);
-            try { server.close(); } catch (Throwable ignored) {}
         }
+    }
+
+    private String readRequest(InputStream in) throws IOException {
+        byte[] tmp = new byte[1024];
+        StringBuilder sb = new StringBuilder();
+        int count = 0;
+        while (count < 8192) {
+            int n = in.read(tmp);
+            if (n < 0) break;
+            sb.append(new String(tmp, 0, n, "ISO-8859-1"));
+            count += n;
+            if (sb.indexOf("\r\n\r\n") >= 0) break;
+        }
+        String first = sb.toString();
+        int end = first.indexOf("\r\n");
+        return end > 0 ? first.substring(0, end) : first;
     }
 
     private void pump(OutputStream out) throws Exception {
         RandomAccessFile raf = new RandomAccessFile(cache, "rw");
         raf.seek(raf.length());
         long[] budget = new long[] { Math.max(0L, MAX_CACHE_PER_STATION - raf.length()) };
+        List<String> candidates = new ArrayList<String>();
+        for (String u : station.urls) candidates.add(u);
+        String dynamic = resolveByUuid();
+        if (dynamic != null && !candidates.contains(dynamic)) candidates.add(dynamic);
         try {
-            if (url.toLowerCase(Locale.US).endsWith(".m3u8")) hls(out, raf, budget);
-            else direct(out, raf, budget);
+            for (String u : candidates) {
+                if (!running) break;
+                activeUrl = u;
+                sentBytes = 0;
+                long t0 = System.currentTimeMillis();
+                try {
+                    if (u.toLowerCase(Locale.US).endsWith(".m3u8")) hls(u, out, raf, budget);
+                    else direct(u, out, raf, budget);
+                } catch (Throwable ignored) {
+                    // 换下一个直链
+                }
+                if (sentBytes > 4096 || System.currentTimeMillis() - t0 > 15000) break;
+            }
         } finally {
             raf.close();
         }
     }
 
+    /** Radio Browser 动态解析：硬编码直链全失败时按 stationuuid 取最新 url_resolved */
+    private String resolveByUuid() {
+        if (station.uuid == null || station.uuid.length() == 0) return null;
+        HttpURLConnection c = null;
+        try {
+            c = (HttpURLConnection) new URL(
+                    "https://de1.api.radio-browser.info/json/stations/byuuid/" + station.uuid).openConnection();
+            currentConn = c;
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setRequestProperty("User-Agent", "FogwaveMini/1.0");
+            c.connect();
+            InputStream in = new BufferedInputStream(c.getInputStream(), 8192);
+            byte[] buf = new byte[4096];
+            StringBuilder sb = new StringBuilder();
+            try {
+                while (sb.length() < 200000) {
+                    int n = in.read(buf);
+                    if (n < 0) break;
+                    sb.append(new String(buf, 0, n, Charset.forName("UTF-8")));
+                }
+            } finally {
+                closeQuietly(in);
+            }
+            JSONObject obj = new JSONObject(sb.toString());
+            String url = obj.optString("url_resolved", "");
+            if (url.length() == 0 || !url.startsWith("http")) url = obj.optString("url", "");
+            return url.startsWith("http") ? url : null;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
     /** 普通 MP3/AAC 流，剥离 ICY 元数据，音频边播放边写缓存 */
-    private void direct(OutputStream out, RandomAccessFile raf, long[] budget) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+    private void direct(String u, OutputStream out, RandomAccessFile raf, long[] budget) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
         currentConn = c;
-        c.setConnectTimeout(20000);
+        c.setConnectTimeout(15000);
         c.setReadTimeout(30000);
         c.setDoInput(true);
         c.setInstanceFollowRedirects(true);
@@ -140,10 +205,10 @@ final class StreamProxy extends Thread {
         }
     }
 
-    /** HLS：master -> media playlist -> 依次拉取分片，边播放边写缓存 */
-    private void hls(OutputStream out, RandomAccessFile raf, long[] budget) throws Exception {
-        String mediaUrl = url;
-        String master = fetchText(url);
+    /** HLS：master -> media playlist -> 分片（含 EXT-X-MAP 初始化段）拼接缓存 */
+    private void hls(String u, OutputStream out, RandomAccessFile raf, long[] budget) throws Exception {
+        String mediaUrl = u;
+        String master = fetchText(u);
         if (master.contains("#EXT-X-STREAM-INF")) {
             String[] lines = master.split("\\r?\\n");
             for (int i = 0; i < lines.length - 1; i++) {
@@ -181,8 +246,8 @@ final class StreamProxy extends Thread {
     private String fetchText(String u) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
         currentConn = c;
-        c.setConnectTimeout(20000);
-        c.setReadTimeout(30000);
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(20000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10; FogwaveMini)");
         c.connect();
         InputStream in = new BufferedInputStream(c.getInputStream(), 8192);
@@ -205,6 +270,14 @@ final class StreamProxy extends Thread {
         String[] lines = playlist.split("\\r?\\n");
         for (String line : lines) {
             String s = line.trim();
+            if (s.startsWith("#EXT-X-MAP:")) {
+                int a = s.indexOf("URI=\"");
+                if (a >= 0) {
+                    int b = s.indexOf('"', a + 5);
+                    if (b > a + 5) result.add(resolve(base, s.substring(a + 5, b)));
+                }
+                continue;
+            }
             if (s.isEmpty() || s.startsWith("#")) continue;
             result.add(resolve(base, s));
         }
@@ -214,7 +287,7 @@ final class StreamProxy extends Thread {
     private void downloadSegment(String seg, OutputStream out, RandomAccessFile raf, long[] budget) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(seg).openConnection();
         currentConn = c;
-        c.setConnectTimeout(20000);
+        c.setConnectTimeout(15000);
         c.setReadTimeout(30000);
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 10; FogwaveMini)");
         c.connect();
@@ -237,6 +310,7 @@ final class StreamProxy extends Thread {
 
     private void write(OutputStream out, RandomAccessFile raf, long[] budget, byte[] b, int n) throws IOException {
         out.write(b, 0, n);
+        sentBytes += n;
         long w = Math.min(n, budget[0]);
         if (w > 0) {
             raf.write(b, 0, (int) w);
