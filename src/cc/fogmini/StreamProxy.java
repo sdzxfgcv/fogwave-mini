@@ -82,7 +82,7 @@ final class StreamProxy extends Thread {
         }
     }
 
-    private void pump(OutputStream out) throws IOException {
+    private void pump(OutputStream out) throws Exception {
         RandomAccessFile raf = new RandomAccessFile(cache, "rw");
         raf.seek(raf.length());
         long[] budget = new long[] { Math.max(0L, MAX_CACHE_PER_STATION - raf.length()) };
@@ -200,7 +200,7 @@ final class StreamProxy extends Thread {
         return sb.toString();
     }
 
-    private List<String> segments(String playlist, String base) {
+    private List<String> segments(String playlist, String base) throws IOException {
         List<String> result = new ArrayList<String>();
         String[] lines = playlist.split("\\r?\\n");
         for (String line : lines) {
