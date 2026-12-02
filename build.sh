@@ -17,7 +17,7 @@ mkdir -p build/classes build/dex output gen
 echo "==> aapt2 compile/link"
 aapt2 compile --dir res -o build/res.zip
 aapt2 link -o build/base.apk -I "$ANDROID_JAR" \
-  --manifest AndroidManifest.xml -R build/res.zip --java gen \
+  --manifest AndroidManifest.xml -R build/res.zip --java gen --auto-add-overlay \
   --min-sdk-version 21 --target-sdk-version 35
 
 echo "==> javac"
