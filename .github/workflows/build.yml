@@ -1,0 +1,45 @@
+name: Build Fogwave Mini APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate preinstalled Android SDK
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          if [ ! -d "$SDK" ]; then SDK="$ANDROID_HOME"; fi
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          echo "BT=$BT" >> "$GITHUB_ENV"
+          echo "$BT" >> "$GITHUB_PATH"
+          echo "SDK=$SDK BT=$BT"
+
+      - name: Build APK (no Gradle, no dependencies)
+        run: bash build.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fogwave-mini-apk
+          path: output/*.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mini-v1
+          name: Fogwave Mini v1
+          body: |
+            电台 APK：从 kalarina-bit/Fogwave 提取 14 个直播流 API。
+            边听边自动缓存，缓存文件可离线播放。单台缓存上限 100MB。
+          files: output/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
