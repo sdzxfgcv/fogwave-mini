@@ -175,18 +175,18 @@ public class MainActivity extends Activity {
         return b;
     }
 
-    private void switchMode(boolean history) {
-        historyMode = history;
-        if (history) refreshHistory();
+    private void switchMode(boolean hist) {
+        historyMode = hist;
+        if (hist) refreshHistory();
         adapter.clear();
-        if (history) adapter.addAll(history);
+        if (hist) adapter.addAll(history);
         else adapter.addAll(Arrays.asList(Stations.ALL));
         adapter.notifyDataSetChanged();
-        tabLive.setBackgroundColor(history ? Color.rgb(225, 230, 236) : Color.rgb(20, 100, 210));
-        tabLive.setTextColor(history ? Color.rgb(80, 90, 100) : Color.WHITE);
-        tabHistory.setBackgroundColor(history ? Color.rgb(20, 100, 210) : Color.rgb(225, 230, 236));
-        tabHistory.setTextColor(history ? Color.WHITE : Color.rgb(80, 90, 100));
-        primary.setText(history ? "⏵ 播放缓存" : "▶ 播放直播");
+        tabLive.setBackgroundColor(hist ? Color.rgb(225, 230, 236) : Color.rgb(20, 100, 210));
+        tabLive.setTextColor(hist ? Color.rgb(80, 90, 100) : Color.WHITE);
+        tabHistory.setBackgroundColor(hist ? Color.rgb(20, 100, 210) : Color.rgb(225, 230, 236));
+        tabHistory.setTextColor(hist ? Color.WHITE : Color.rgb(80, 90, 100));
+        primary.setText(hist ? "⏵ 播放缓存" : "▶ 播放直播");
         updateStatus();
     }
 
